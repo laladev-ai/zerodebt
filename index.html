@@ -1,0 +1,623 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>ZeroDebt — Your path to financial freedom</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.2/babel.min.js"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { background: #0f1117; }
+    input[type=number]::-webkit-inner-spin-button { -webkit-appearance: none; }
+    input::placeholder, textarea::placeholder { color: #374151; }
+    select { appearance: none; }
+    ::-webkit-scrollbar { width: 4px; height: 4px; }
+    ::-webkit-scrollbar-thumb { background: #252a38; border-radius: 99px; }
+    @keyframes fadeUp { from { opacity:0; transform:translateY(8px); } to { opacity:1; transform:none; } }
+    @keyframes cf { 0% { transform:translateY(-10px) rotate(0); opacity:1; } 100% { transform:translateY(105vh) rotate(720deg); opacity:0; } }
+    .fade { animation: fadeUp .28s ease; }
+    .nav-btn { transition: all .15s; }
+    .nav-btn:hover { color: #e8eaf0 !important; }
+    .strat-btn { transition: all .15s; }
+    .add-debt-btn { transition: all .15s; }
+    .add-debt-btn:hover { border-color: #4f8fff !important; color: #4f8fff !important; }
+    .signout-btn { transition: all .15s; }
+    .signout-btn:hover { border-color: #f87171 !important; color: #f87171 !important; }
+    .del-btn { transition: color .15s; }
+    .del-btn:hover { color: #f87171 !important; }
+  </style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const { useState, useEffect, useRef } = React;
+
+// ── palette ───────────────────────────────────────────────────────────────────
+const D = {
+  bg:"#0f1117", surface:"#181c27", border:"#252a38",
+  text:"#e8eaf0", muted:"#6b7280", faint:"#374151",
+};
+const ACCENT  = "#4f8fff";
+const DOTS    = ["#4f8fff","#34d399","#fbbf24","#f87171","#a78bfa","#f472b6","#22d3ee"];
+const TYPES   = ["Credit Card","Personal Loan","BNPL","Student Loan","Car Loan","Medical","Other"];
+
+// ── utils ─────────────────────────────────────────────────────────────────────
+const uid   = () => Math.random().toString(36).slice(2,8);
+const money = (n) => new Intl.NumberFormat("en-PH",{style:"currency",currency:"PHP",minimumFractionDigits:0,maximumFractionDigits:0}).format(n||0);
+
+// ── localStorage helpers ──────────────────────────────────────────────────────
+// Each user stored as  zerodebt_user_<username>
+// User index stored as zerodebt_users  (array of usernames)
+const LS = {
+  getUsers: () => { try { return JSON.parse(localStorage.getItem("zerodebt_users")||"[]"); } catch { return []; } },
+  setUsers: (list) => localStorage.setItem("zerodebt_users", JSON.stringify(list)),
+  getUser:  (u) => { try { return JSON.parse(localStorage.getItem(`zerodebt_user_${u}`)||"null"); } catch { return null; } },
+  setUser:  (u, data) => localStorage.setItem(`zerodebt_user_${u}`, JSON.stringify(data)),
+};
+
+// ── payoff engine ─────────────────────────────────────────────────────────────
+function runPayoff(debts, budget, strategy) {
+  const live = debts.filter(d => +d.balance > 0);
+  if (!live.length || !budget) return null;
+  let pool = live.map(d => ({...d, bal: +d.balance}));
+  if (strategy==="snowball")  pool.sort((a,b) => a.bal - b.bal);
+  if (strategy==="avalanche") pool.sort((a,b) => +b.rate - +a.rate);
+  const totalStart = pool.reduce((s,d) => s+d.bal, 0);
+  const snaps = [{month:0, rem:totalStart}];
+  let totalInterest=0, months=0;
+  while (pool.some(d=>d.bal>0.5) && months<600) {
+    months++;
+    let extra = budget;
+    for (const d of pool) {
+      if (d.bal<=0) continue;
+      const interest = (d.bal*(+d.rate/100))/12;
+      d.bal += interest; totalInterest += interest;
+      const pay = Math.min(+d.minPayment, d.bal);
+      d.bal = Math.max(0, d.bal-pay); extra -= pay;
+    }
+    if (extra>0) { const t=pool.find(d=>d.bal>0.5); if(t) t.bal=Math.max(0,t.bal-Math.min(extra,t.bal)); }
+    pool.forEach(d=>{ if(d.bal<0.5) d.bal=0; });
+    if (months%2===0||months===1) snaps.push({month:months, rem:pool.reduce((s,d)=>s+d.bal,0)});
+  }
+  snaps.push({month:months, rem:0});
+  const due = new Date(); due.setMonth(due.getMonth()+months);
+  return { months, dueDate:due.toLocaleDateString("en-PH",{month:"long",year:"numeric"}), totalStart, totalInterest, snaps };
+}
+
+// ── slope chart ───────────────────────────────────────────────────────────────
+function SlopeChart({ snaps, totalStart }) {
+  if (!snaps?.length || !totalStart) return null;
+  const W=660,H=175,pl=58,pr=20,pt=12,pb=34;
+  const cw=W-pl-pr, ch=H-pt-pb;
+  const maxM = snaps[snaps.length-1].month||1;
+  const px = m => pl+(m/maxM)*cw;
+  const py = r => pt+(1-r/totalStart)*ch;
+  const d = snaps.map((s,i) => `${i===0?"M":"L"}${px(s.month).toFixed(1)},${py(s.rem).toFixed(1)}`).join(" ");
+  const area = d+` L${px(maxM)},${pt+ch} L${pl},${pt+ch} Z`;
+  const fmt = v => v>=1e6?`₱${(v/1e6).toFixed(1)}M`:v>=1e3?`₱${(v/1e3).toFixed(0)}k`:`₱${v}`;
+  const xSteps = Math.min(5, maxM);
+  return (
+    <svg viewBox={`0 0 ${W} ${H}`} style={{width:"100%",height:"auto",display:"block"}}>
+      <defs>
+        <linearGradient id="sg" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor={ACCENT} stopOpacity="0.22"/>
+          <stop offset="100%" stopColor={ACCENT} stopOpacity="0.01"/>
+        </linearGradient>
+      </defs>
+      {[0,.25,.5,.75,1].map((f,i) => {
+        const yy=py(totalStart*(1-f));
+        return <g key={i}>
+          <line x1={pl} y1={yy} x2={pl+cw} y2={yy} stroke={D.border} strokeWidth="1"/>
+          <text x={pl-6} y={yy+4} textAnchor="end" fill={D.muted} fontSize="9" fontFamily="monospace">{fmt(totalStart*(1-f))}</text>
+        </g>;
+      })}
+      <path d={area} fill="url(#sg)"/>
+      <path d={d} fill="none" stroke={ACCENT} strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"/>
+      <line x1={pl} y1={pt+ch} x2={pl+cw} y2={pt+ch} stroke={D.border} strokeWidth="1"/>
+      {Array.from({length:xSteps+1},(_,i)=>Math.round((i/xSteps)*maxM)).map((m,i)=>(
+        <text key={i} x={px(m)} y={pt+ch+13} textAnchor="middle" fill={D.muted} fontSize="9" fontFamily="monospace">{m}mo</text>
+      ))}
+      <circle cx={px(maxM)} cy={py(0)} r="5" fill={ACCENT}/>
+      <text x={px(maxM)} y={py(0)-10} textAnchor="middle" fill={ACCENT} fontSize="10" fontWeight="700">🎯 zero!</text>
+    </svg>
+  );
+}
+
+// ── confetti ──────────────────────────────────────────────────────────────────
+function Confetti({ show }) {
+  if (!show) return null;
+  const pieces = Array.from({length:50},(_,i)=>({
+    id:i, left:`${(i*2.1)%100}%`,
+    bg:["#4f8fff","#34d399","#fbbf24","#f87171","#a78bfa"][i%5],
+    delay:`${(i%6)*.15}s`, dur:`${1.4+(i%4)*.3}s`, size:6+(i%3)*3
+  }));
+  return (
+    <div style={{position:"fixed",inset:0,pointerEvents:"none",zIndex:9999,overflow:"hidden"}}>
+      {pieces.map(p=>(
+        <div key={p.id} style={{position:"absolute",top:0,left:p.left,width:p.size,height:p.size,
+          background:p.bg,borderRadius:p.id%3===0?"50%":"2px",
+          animation:`cf ${p.dur} ${p.delay} ease-in forwards`}}/>
+      ))}
+    </div>
+  );
+}
+
+// ── logo ──────────────────────────────────────────────────────────────────────
+function Logo({ large }) {
+  const fs = large ? 26 : 16;
+  return (
+    <div style={{display:"flex",alignItems:"center",gap:6}}>
+      <span style={{fontSize:large?34:20}}>◎</span>
+      <div>
+        <span style={{fontWeight:900,fontSize:fs,letterSpacing:"-0.04em",color:D.text}}>Zero</span>
+        <span style={{fontWeight:900,fontSize:fs,letterSpacing:"-0.04em",color:ACCENT}}>Debt</span>
+      </div>
+    </div>
+  );
+}
+
+// ── debt row ──────────────────────────────────────────────────────────────────
+function DebtRow({ debt, index, onChange, onDelete }) {
+  const dot = DOTS[index%DOTS.length];
+  const set = k => e => onChange({...debt,[k]:e.target.value});
+  const [hov,setHov] = useState(false);
+  const inp = {border:"none",outline:"none",background:"transparent",fontSize:13,color:D.text,width:"100%",fontFamily:"inherit"};
+  return (
+    <tr onMouseEnter={()=>setHov(true)} onMouseLeave={()=>setHov(false)}
+      style={{borderBottom:`1px solid ${D.border}`,background:hov?"#1d2130":"transparent",transition:"background .12s"}}>
+      <td style={{padding:"9px 10px",verticalAlign:"middle"}}>
+        <div style={{display:"flex",alignItems:"center",gap:8}}>
+          <div style={{width:8,height:8,borderRadius:"50%",background:dot,flexShrink:0}}/>
+          <input value={debt.name} onChange={set("name")} placeholder="e.g. BDO Credit Card" style={inp}/>
+        </div>
+      </td>
+      <td style={{padding:"9px 10px",verticalAlign:"middle"}}>
+        <select value={debt.type} onChange={set("type")} style={{...inp,minWidth:110,cursor:"pointer"}}>
+          {TYPES.map(t=><option key={t} style={{background:D.surface}}>{t}</option>)}
+        </select>
+      </td>
+      <td style={{padding:"9px 10px",verticalAlign:"middle",textAlign:"right"}}>
+        <div style={{display:"flex",alignItems:"center",justifyContent:"flex-end",gap:3}}>
+          <span style={{color:D.muted,fontSize:11}}>₱</span>
+          <input value={debt.balance} onChange={set("balance")} type="number" placeholder="0" style={{...inp,textAlign:"right",width:90}}/>
+        </div>
+      </td>
+      <td style={{padding:"9px 10px",verticalAlign:"middle",textAlign:"right"}}>
+        <div style={{display:"flex",alignItems:"center",justifyContent:"flex-end",gap:2}}>
+          <input value={debt.rate} onChange={set("rate")} type="number" placeholder="0" style={{...inp,textAlign:"right",width:52}}/>
+          <span style={{color:D.muted,fontSize:11}}>%</span>
+        </div>
+      </td>
+      <td style={{padding:"9px 10px",verticalAlign:"middle",textAlign:"right"}}>
+        <div style={{display:"flex",alignItems:"center",justifyContent:"flex-end",gap:3}}>
+          <span style={{color:D.muted,fontSize:11}}>₱</span>
+          <input value={debt.minPayment} onChange={set("minPayment")} type="number" placeholder="0" style={{...inp,textAlign:"right",width:76}}/>
+        </div>
+      </td>
+      <td style={{padding:"9px 10px",verticalAlign:"middle",textAlign:"center"}}>
+        <button className="del-btn" onClick={onDelete}
+          style={{background:"none",border:"none",color:D.faint,cursor:"pointer",fontSize:16,lineHeight:1}}>×</button>
+      </td>
+    </tr>
+  );
+}
+
+// ── quick pay ─────────────────────────────────────────────────────────────────
+function QuickPay({ debt, color, onPay }) {
+  const [amt,setAmt] = useState("");
+  return (
+    <div style={{display:"flex",gap:6,marginTop:12}}>
+      <div style={{flex:1,display:"flex",alignItems:"center",gap:4,background:D.bg,border:`1px solid ${D.border}`,borderRadius:8,padding:"6px 10px"}}>
+        <span style={{color:D.muted,fontSize:12}}>₱</span>
+        <input type="number" value={amt} onChange={e=>setAmt(e.target.value)} placeholder="Record payment..."
+          style={{border:"none",outline:"none",background:"transparent",fontSize:13,color:D.text,width:"100%",fontFamily:"inherit"}}/>
+      </div>
+      <button onClick={()=>{if(+amt>0){onPay(+amt);setAmt("");}}}
+        style={{background:color,color:"#fff",border:"none",borderRadius:8,padding:"6px 14px",fontSize:13,fontWeight:600,cursor:"pointer",fontFamily:"inherit"}}>Pay</button>
+      <button onClick={()=>{if(+debt.minPayment>0){onPay(+debt.minPayment);setAmt("");}}}
+        style={{background:D.border,color:D.muted,border:"none",borderRadius:8,padding:"6px 12px",fontSize:12,cursor:"pointer",fontFamily:"inherit"}}>Min</button>
+    </div>
+  );
+}
+
+// ── reflect box ───────────────────────────────────────────────────────────────
+function ReflectBox() {
+  const [text,setText] = useState("");
+  const [saved,setSaved] = useState(false);
+  return (
+    <div>
+      <textarea value={text} onChange={e=>{setText(e.target.value);setSaved(false);}}
+        placeholder="Write freely. No wrong answers here..."
+        style={{width:"100%",minHeight:130,background:D.bg,border:`1.5px solid ${D.border}`,borderRadius:10,
+          padding:"12px 14px",fontSize:14,color:D.text,resize:"vertical",outline:"none",lineHeight:1.7,fontFamily:"inherit"}}/>
+      <button onClick={()=>text&&setSaved(true)}
+        style={{marginTop:10,background:saved?"#34d399":ACCENT,color:"#fff",border:"none",borderRadius:8,
+          padding:"10px 22px",fontSize:13,fontWeight:600,cursor:"pointer",fontFamily:"inherit",transition:"background .2s"}}>
+        {saved?"✓ Saved":"Save reflection"}
+      </button>
+    </div>
+  );
+}
+
+// ── auth screen ───────────────────────────────────────────────────────────────
+function AuthScreen({ onLogin }) {
+  const [mode,setMode]         = useState("login");
+  const [username,setUsername] = useState("");
+  const [password,setPassword] = useState("");
+  const [error,setError]       = useState("");
+  const [loading,setLoading]   = useState(false);
+
+  const inp = {width:"100%",background:D.bg,border:`1.5px solid ${D.border}`,borderRadius:10,
+    padding:"12px 14px",fontSize:15,color:D.text,outline:"none",fontFamily:"inherit"};
+
+  const handle = () => {
+    if (!username.trim()||!password.trim()) { setError("Fill in both fields."); return; }
+    setLoading(true); setError("");
+    const key = username.trim().toLowerCase();
+    const existing = LS.getUser(key);
+
+    if (mode==="register") {
+      if (existing) { setError("Username already taken. Try another."); setLoading(false); return; }
+      const newUser = { username:key, passwordHash:btoa(unescape(encodeURIComponent(password))), debts:[], extra:"3000", strategy:"snowball" };
+      LS.setUser(key, newUser);
+      const users = LS.getUsers();
+      if (!users.includes(key)) LS.setUsers([...users, key]);
+      onLogin(newUser);
+    } else {
+      if (!existing) { setError("No account found. Register first."); setLoading(false); return; }
+      const hash = btoa(unescape(encodeURIComponent(password)));
+      if (existing.passwordHash !== hash) { setError("Wrong password. Try again."); setLoading(false); return; }
+      onLogin(existing);
+    }
+    setLoading(false);
+  };
+
+  return (
+    <div style={{minHeight:"100vh",background:D.bg,display:"flex",alignItems:"center",justifyContent:"center",
+      fontFamily:"'Segoe UI',system-ui,sans-serif",padding:"20px"}}>
+      <div style={{width:"100%",maxWidth:380,animation:"fadeUp .3s ease"}}>
+        <div style={{textAlign:"center",marginBottom:36}}>
+          <Logo large/>
+          <div style={{fontSize:13,color:D.muted,marginTop:10}}>Your path to financial freedom</div>
+        </div>
+
+        <div style={{background:D.surface,border:`1px solid ${D.border}`,borderRadius:16,padding:"28px 24px"}}>
+          {/* tabs */}
+          <div style={{display:"flex",background:D.bg,borderRadius:10,padding:3,marginBottom:24}}>
+            {[["login","Sign in"],["register","Create account"]].map(([m,label])=>(
+              <button key={m} onClick={()=>{setMode(m);setError("");}}
+                style={{flex:1,border:"none",borderRadius:8,padding:"9px",fontSize:13,
+                  fontWeight:mode===m?700:400,cursor:"pointer",fontFamily:"inherit",transition:"all .15s",
+                  background:mode===m?D.surface:"transparent",color:mode===m?D.text:D.muted}}>
+                {label}
+              </button>
+            ))}
+          </div>
+
+          <div style={{display:"flex",flexDirection:"column",gap:14}}>
+            <div>
+              <label style={{fontSize:11,color:D.muted,textTransform:"uppercase",letterSpacing:"0.06em",display:"block",marginBottom:6}}>Username</label>
+              <input value={username} onChange={e=>setUsername(e.target.value)} placeholder="e.g. lala"
+                style={inp} onKeyDown={e=>e.key==="Enter"&&handle()} autoComplete="username"/>
+            </div>
+            <div>
+              <label style={{fontSize:11,color:D.muted,textTransform:"uppercase",letterSpacing:"0.06em",display:"block",marginBottom:6}}>Password</label>
+              <input value={password} onChange={e=>setPassword(e.target.value)} type="password" placeholder="••••••••"
+                style={inp} onKeyDown={e=>e.key==="Enter"&&handle()} autoComplete={mode==="login"?"current-password":"new-password"}/>
+            </div>
+
+            {error&&(
+              <div style={{fontSize:12,color:"#f87171",padding:"9px 12px",background:"#f8717114",borderRadius:8,border:"1px solid #f8717130"}}>
+                {error}
+              </div>
+            )}
+
+            <button onClick={handle} disabled={loading}
+              style={{marginTop:4,background:ACCENT,color:"#fff",border:"none",borderRadius:10,padding:"13px",
+                fontSize:14,fontWeight:700,cursor:loading?"not-allowed":"pointer",fontFamily:"inherit",
+                opacity:loading?0.6:1,transition:"opacity .2s"}}>
+              {loading?"...":mode==="login"?"Sign in →":"Create account →"}
+            </button>
+          </div>
+        </div>
+
+        <div style={{textAlign:"center",fontSize:12,color:D.muted,marginTop:18,lineHeight:1.7}}>
+          Each account has its own private debt data.<br/>
+          Data is stored locally in your browser.
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ── main app ──────────────────────────────────────────────────────────────────
+function App() {
+  const [user,    setUser]    = useState(null);
+  const [tab,     setTab]     = useState("plan");
+  const [debts,   setDebts]   = useState([]);
+  const [extra,   setExtra]   = useState("3000");
+  const [strat,   setStrat]   = useState("snowball");
+  const [confetti,setConfetti]= useState(false);
+  const [saving,  setSaving]  = useState(false);
+  const prevPaid  = useRef(0);
+  const saveTimer = useRef(null);
+
+  const SAMPLE = [
+    {id:uid(),name:"BDO Credit Card", type:"Credit Card",  balance:"45000",rate:"3.5",minPayment:"1350"},
+    {id:uid(),name:"Home Credit",     type:"BNPL",         balance:"18500",rate:"0",  minPayment:"1850"},
+    {id:uid(),name:"SSS Salary Loan", type:"Personal Loan",balance:"30000",rate:"10", minPayment:"2500"},
+  ];
+
+  const handleLogin = u => {
+    setUser(u);
+    setDebts(u.debts?.length ? u.debts : SAMPLE);
+    setExtra(u.extra||"3000");
+    setStrat(u.strategy||"snowball");
+  };
+
+  // auto-save to localStorage whenever data changes
+  useEffect(() => {
+    if (!user) return;
+    clearTimeout(saveTimer.current);
+    setSaving(true);
+    saveTimer.current = setTimeout(() => {
+      const updated = {...user, debts, extra, strategy:strat};
+      LS.setUser(user.username, updated);
+      setSaving(false);
+    }, 1200);
+  }, [debts, extra, strat]);
+
+  const totalMin = debts.reduce((s,d)=>s+(+d.minPayment||0),0);
+  const budget   = totalMin+(+extra||0);
+  const plan     = runPayoff(debts, budget, strat);
+  const totalBal = debts.reduce((s,d)=>s+(+d.balance||0),0);
+  const paidCount= debts.filter(d=>+d.balance===0).length;
+
+  useEffect(()=>{
+    if(paidCount>prevPaid.current&&user){setConfetti(true);setTimeout(()=>setConfetti(false),3000);}
+    prevPaid.current=paidCount;
+  },[paidCount]);
+
+  const addDebt    = ()=>setDebts(ds=>[...ds,{id:uid(),name:"",type:"Credit Card",balance:"",rate:"",minPayment:""}]);
+  const updateDebt = (id,u)=>setDebts(ds=>ds.map(d=>d.id===id?u:d));
+  const deleteDebt = id=>setDebts(ds=>ds.filter(d=>d.id!==id));
+  const payDebt    = (id,amt)=>setDebts(ds=>ds.map(d=>d.id===id?{...d,balance:String(Math.max(0,(+d.balance||0)-amt))}:d));
+
+  const ordered = (()=>{
+    let pool=debts.filter(d=>+d.balance>0).map(d=>({...d,bal:+d.balance}));
+    if(strat==="snowball")  pool.sort((a,b)=>a.bal-b.bal);
+    if(strat==="avalanche") pool.sort((a,b)=>+b.rate-+a.rate);
+    return pool;
+  })();
+
+  const STRATS=[
+    {key:"snowball", emoji:"❄️",label:"Snowball", sub:"Smallest balance first"},
+    {key:"avalanche",emoji:"🔥",label:"Avalanche",sub:"Highest interest first"},
+    {key:"custom",   emoji:"✏️",label:"Custom",   sub:"Your order"},
+  ];
+
+  const NavBtn = ({id,label})=>(
+    <button className="nav-btn" onClick={()=>setTab(id)}
+      style={{border:"none",borderRadius:7,padding:"6px 14px",fontSize:13,fontWeight:tab===id?600:400,
+        cursor:"pointer",fontFamily:"inherit",background:tab===id?"#252a38":"transparent",color:tab===id?D.text:D.muted}}>
+      {label}
+    </button>
+  );
+
+  if (!user) return <AuthScreen onLogin={handleLogin}/>;
+
+  return (
+    <div style={{minHeight:"100vh",background:D.bg,color:D.text,fontFamily:"'Segoe UI',system-ui,sans-serif"}}>
+      <Confetti show={confetti}/>
+
+      {/* NAV */}
+      <nav style={{background:D.surface,borderBottom:`1px solid ${D.border}`,position:"sticky",top:0,zIndex:100}}>
+        <div style={{maxWidth:960,margin:"0 auto",padding:"0 20px",display:"flex",alignItems:"center",justifyContent:"space-between",height:54,gap:12}}>
+          <Logo/>
+          <div style={{display:"flex",gap:2}}>
+            <NavBtn id="plan"     label="📋 Plan"/>
+            <NavBtn id="progress" label="📈 Progress"/>
+            <NavBtn id="reflect"  label="💭 Reflect"/>
+          </div>
+          <div style={{display:"flex",alignItems:"center",gap:10}}>
+            <span style={{fontSize:11,color:saving?"#fbbf24":"#34d399"}}>{saving?"💾 saving...":"✓ saved"}</span>
+            <div style={{width:1,height:18,background:D.border}}/>
+            <span style={{fontSize:12,color:D.muted}}>👤 {user.username}</span>
+            <button className="signout-btn" onClick={()=>{setUser(null);setDebts([]);}}
+              style={{background:"none",border:`1px solid ${D.border}`,borderRadius:7,padding:"4px 12px",
+                fontSize:12,color:D.muted,cursor:"pointer",fontFamily:"inherit"}}>Sign out</button>
+          </div>
+        </div>
+      </nav>
+
+      <div style={{maxWidth:960,margin:"0 auto",padding:"28px 20px 60px"}}>
+
+        {/* ─── PLAN ─────────────────────────────────────────────────── */}
+        {tab==="plan"&&(
+          <div className="fade">
+            {plan&&(
+              <div style={{background:D.surface,border:`1px solid ${D.border}`,borderRadius:16,padding:"24px 28px",marginBottom:18}}>
+                <div style={{display:"flex",gap:24,flexWrap:"wrap",marginBottom:24,paddingBottom:24,borderBottom:`1px solid ${D.border}`}}>
+                  {[
+                    {label:"Total Debt",    value:money(totalBal),            color:D.text},
+                    {label:"Debt-Free Date",value:plan.dueDate,               color:ACCENT,    sub:`in ${plan.months} months`},
+                    {label:"Total Interest",value:money(plan.totalInterest),  color:"#f87171", sub:"you'll pay"},
+                    {label:"Monthly Budget",value:money(budget),              color:D.text,    sub:`+${money(+extra||0)} extra/mo`},
+                  ].map(c=>(
+                    <div key={c.label} style={{flex:1,minWidth:130}}>
+                      <div style={{fontSize:10,color:D.muted,textTransform:"uppercase",letterSpacing:"0.07em",marginBottom:5}}>{c.label}</div>
+                      <div style={{fontSize:22,fontWeight:800,letterSpacing:"-0.03em",color:c.color}}>{c.value}</div>
+                      {c.sub&&<div style={{fontSize:11,color:D.muted,marginTop:3}}>{c.sub}</div>}
+                    </div>
+                  ))}
+                </div>
+                <SlopeChart snaps={plan.snaps} totalStart={plan.totalStart}/>
+              </div>
+            )}
+
+            {/* strategy */}
+            <div style={{display:"flex",gap:8,marginBottom:14}}>
+              {STRATS.map(s=>(
+                <button key={s.key} className="strat-btn" onClick={()=>setStrat(s.key)}
+                  style={{flex:1,border:`1.5px solid ${strat===s.key?ACCENT:D.border}`,borderRadius:10,padding:"10px 8px",
+                    background:strat===s.key?"#1a2540":D.surface,cursor:"pointer",textAlign:"left",fontFamily:"inherit"}}>
+                  <div style={{fontSize:15,marginBottom:3}}>{s.emoji}</div>
+                  <div style={{fontSize:13,fontWeight:700,color:strat===s.key?ACCENT:D.text}}>{s.label}</div>
+                  <div style={{fontSize:11,color:D.muted,marginTop:1}}>{s.sub}</div>
+                </button>
+              ))}
+            </div>
+
+            {/* extra payment */}
+            <div style={{background:D.surface,border:`1px solid ${D.border}`,borderRadius:12,padding:"14px 18px",marginBottom:14,
+              display:"flex",alignItems:"center",justifyContent:"space-between",gap:16,flexWrap:"wrap"}}>
+              <div>
+                <div style={{fontSize:13,fontWeight:600}}>Extra monthly payment</div>
+                <div style={{fontSize:12,color:D.muted,marginTop:2}}>On top of minimums ({money(totalMin)}/mo)</div>
+              </div>
+              <div style={{display:"flex",alignItems:"center",gap:6,background:D.bg,border:`1.5px solid ${D.border}`,borderRadius:8,padding:"7px 14px"}}>
+                <span style={{color:D.muted,fontSize:13,fontWeight:600}}>₱</span>
+                <input type="number" value={extra} onChange={e=>setExtra(e.target.value)} placeholder="0"
+                  style={{border:"none",outline:"none",background:"transparent",fontSize:19,fontWeight:700,color:D.text,width:90,fontFamily:"inherit"}}/>
+                <span style={{color:D.muted,fontSize:12}}>/mo</span>
+              </div>
+            </div>
+
+            {/* table */}
+            <div style={{background:D.surface,border:`1px solid ${D.border}`,borderRadius:12,overflow:"auto",marginBottom:12}}>
+              <table style={{width:"100%",borderCollapse:"collapse",minWidth:520}}>
+                <thead>
+                  <tr style={{borderBottom:`1px solid ${D.border}`}}>
+                    {["Creditor","Type","Balance","Rate","Min Payment",""].map((h,i)=>(
+                      <th key={i} style={{padding:"10px 10px",textAlign:i>=2&&i<=4?"right":"left",fontSize:10,fontWeight:600,color:D.muted,textTransform:"uppercase",letterSpacing:"0.06em",whiteSpace:"nowrap"}}>{h}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {debts.map((d,i)=>(
+                    <DebtRow key={d.id} debt={d} index={i} onChange={u=>updateDebt(d.id,u)} onDelete={()=>deleteDebt(d.id)}/>
+                  ))}
+                </tbody>
+                <tfoot>
+                  <tr style={{borderTop:`1px solid ${D.border}`}}>
+                    <td colSpan={2} style={{padding:"10px"}}>
+                      <button className="add-debt-btn" onClick={addDebt}
+                        style={{border:`1px dashed ${D.faint}`,borderRadius:7,padding:"4px 14px",background:"transparent",color:D.muted,fontSize:12,cursor:"pointer",fontFamily:"inherit"}}>
+                        + Add debt
+                      </button>
+                    </td>
+                    <td style={{padding:"10px",textAlign:"right",fontWeight:700,fontSize:13}}>{money(totalBal)}</td>
+                    <td/>
+                    <td style={{padding:"10px",textAlign:"right",fontWeight:700,fontSize:13}}>{money(totalMin)}</td>
+                    <td/>
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
+
+            {/* attack order */}
+            {ordered.length>0&&(
+              <div style={{background:D.surface,border:`1px solid ${D.border}`,borderRadius:12,padding:"18px 20px"}}>
+                <div style={{fontSize:11,fontWeight:600,color:D.muted,textTransform:"uppercase",letterSpacing:"0.06em",marginBottom:14}}>
+                  Attack order — {strat==="snowball"?"smallest balance first ❄️":strat==="avalanche"?"highest interest first 🔥":"your order ✏️"}
+                </div>
+                <div style={{display:"flex",flexDirection:"column",gap:10}}>
+                  {ordered.map((d,i)=>{
+                    const c=DOTS[i%DOTS.length];
+                    return (
+                      <div key={d.id} style={{display:"flex",alignItems:"center",gap:10}}>
+                        <div style={{width:22,height:22,borderRadius:"50%",background:c+"22",border:`1.5px solid ${c}`,color:c,
+                          fontSize:10,fontWeight:800,display:"flex",alignItems:"center",justifyContent:"center",flexShrink:0}}>{i+1}</div>
+                        <div style={{flex:1}}>
+                          <div style={{display:"flex",justifyContent:"space-between",marginBottom:4,flexWrap:"wrap",gap:4}}>
+                            <span style={{fontSize:13,fontWeight:600}}>{d.name||"Unnamed"}</span>
+                            <span style={{fontSize:12,color:D.muted}}>{money(d.bal)} · {d.rate}%</span>
+                          </div>
+                          <div style={{height:4,background:D.border,borderRadius:99,overflow:"hidden"}}>
+                            <div style={{height:"100%",width:`${plan?(d.bal/plan.totalStart)*100:0}%`,background:c,borderRadius:99}}/>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* ─── PROGRESS ─────────────────────────────────────────────── */}
+        {tab==="progress"&&(
+          <div className="fade">
+            <div style={{background:D.surface,border:`1px solid ${D.border}`,borderRadius:16,padding:"28px",marginBottom:16}}>
+              <div style={{fontSize:10,color:D.muted,textTransform:"uppercase",letterSpacing:"0.07em",marginBottom:6}}>Total remaining</div>
+              <div style={{fontSize:44,fontWeight:900,letterSpacing:"-0.04em"}}>{money(totalBal)}</div>
+              <div style={{fontSize:13,color:D.muted,marginTop:6}}>across {debts.length} debt{debts.length!==1?"s":""}</div>
+              {plan&&(
+                <div style={{display:"flex",gap:20,marginTop:20,paddingTop:20,borderTop:`1px solid ${D.border}`,flexWrap:"wrap"}}>
+                  <div><div style={{fontSize:10,color:D.muted,textTransform:"uppercase",letterSpacing:"0.06em"}}>Debt-free</div><div style={{fontWeight:700,fontSize:16,color:ACCENT,marginTop:3}}>{plan.dueDate}</div></div>
+                  <div><div style={{fontSize:10,color:D.muted,textTransform:"uppercase",letterSpacing:"0.06em"}}>Months left</div><div style={{fontWeight:700,fontSize:16,marginTop:3}}>{plan.months}</div></div>
+                  <div><div style={{fontSize:10,color:D.muted,textTransform:"uppercase",letterSpacing:"0.06em"}}>Interest left</div><div style={{fontWeight:700,fontSize:16,color:"#f87171",marginTop:3}}>{money(plan.totalInterest)}</div></div>
+                </div>
+              )}
+            </div>
+            <div style={{display:"flex",flexDirection:"column",gap:10}}>
+              {debts.map((d,i)=>{
+                const c=DOTS[i%DOTS.length];
+                const bal=+d.balance||0;
+                const max=Math.max(...debts.map(x=>+x.balance||0),1);
+                return (
+                  <div key={d.id} style={{background:D.surface,border:`1px solid ${D.border}`,borderRadius:12,padding:"16px 18px"}}>
+                    <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start",marginBottom:12,gap:8,flexWrap:"wrap"}}>
+                      <div>
+                        <div style={{fontWeight:700,fontSize:14}}>{d.name||"Unnamed"}</div>
+                        <div style={{fontSize:12,color:D.muted,marginTop:2}}>{d.type} · {d.rate}% · min {money(+d.minPayment)}</div>
+                      </div>
+                      <div style={{fontWeight:800,fontSize:20,color:c}}>{money(bal)}</div>
+                    </div>
+                    <div style={{height:5,background:D.border,borderRadius:99,overflow:"hidden"}}>
+                      <div style={{height:"100%",width:`${(bal/max)*100}%`,background:c,borderRadius:99,transition:"width .6s"}}/>
+                    </div>
+                    <QuickPay debt={d} color={c} onPay={amt=>payDebt(d.id,amt)}/>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* ─── REFLECT ──────────────────────────────────────────────── */}
+        {tab==="reflect"&&(
+          <div className="fade">
+            <div style={{background:D.surface,border:`1px solid ${D.border}`,borderRadius:16,padding:"28px",marginBottom:16}}>
+              <div style={{fontSize:28,marginBottom:10}}>🌙</div>
+              <div style={{fontSize:20,fontWeight:800,letterSpacing:"-0.02em",marginBottom:6}}>Monthly check-in</div>
+              <div style={{fontSize:14,color:D.muted,lineHeight:1.7,marginBottom:22}}>What worked this month? What was hard? What will you do differently?</div>
+              <ReflectBox/>
+            </div>
+            <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(200px,1fr))",gap:10}}>
+              {[
+                ["Progress over perfection","One missed payment doesn't erase months of work."],
+                ["Consistency > intensity","₱500 extra monthly beats ₱6,000 once a year."],
+                ["Zero is the goal","Every payment gets you closer. Every peso counts."],
+                ["One decision, daily","You're not fighting debt. You're building freedom."],
+              ].map(([title,desc])=>(
+                <div key={title} style={{background:D.surface,border:`1px solid ${D.border}`,borderRadius:12,padding:"16px"}}>
+                  <div style={{fontSize:13,fontWeight:700,marginBottom:5}}>{title}</div>
+                  <div style={{fontSize:12,color:D.muted,lineHeight:1.6}}>{desc}</div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById("root")).render(<App/>);
+</script>
+</body>
+</html>
